@@ -19,7 +19,7 @@ sealed class Aimedb
         this.port = port;
         this.key = Encoding.UTF8.GetBytes(key);
         if (this.key.Length is not (16 or 24 or 32))
-            throw new ArgumentException("la clé Aimedb doit faire 16, 24 ou 32 caractères");
+            throw new ArgumentException(L.T("db.keylen"));
     }
 
     public Answer Lookup(string accessCode) => Request(0x04, accessCode);
@@ -45,7 +45,7 @@ sealed class Aimedb
         aes.Key = key;
         using var tcp = new TcpClient();
         if (!tcp.ConnectAsync(host, port).Wait(4000))
-            throw new IOException("le serveur " + host + ":" + port + " ne répond pas");
+            throw new IOException(L.T("db.noresp", host + ":" + port));
         tcp.ReceiveTimeout = 5000;
         tcp.SendTimeout = 5000;
         var stream = tcp.GetStream();
@@ -56,13 +56,13 @@ sealed class Aimedb
         var head = aes.DecryptEcb(first, PaddingMode.None);
         int length = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(6));
         if (length < 0x30 || length > 0x1000 || length % 16 != 0)
-            throw new IOException("réponse Aimedb invalide (longueur " + length + ") : mauvaise clé ?");
+            throw new IOException(L.T("db.badlen", length));
         var all = new byte[length];
         first.CopyTo(all, 0);
         stream.ReadExactly(all, 16, length - 16);
         var plain = aes.DecryptEcb(all, PaddingMode.None);
         if (BinaryPrimitives.ReadUInt16LittleEndian(plain) != 0xA13E)
-            throw new IOException("réponse Aimedb illisible : mauvaise clé ?");
+            throw new IOException(L.T("db.bad"));
         int status = BinaryPrimitives.ReadUInt16LittleEndian(plain.AsSpan(8));
         int user = BinaryPrimitives.ReadInt32LittleEndian(plain.AsSpan(0x20));
         try

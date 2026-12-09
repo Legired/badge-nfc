@@ -8,10 +8,18 @@
 // celui que les lecteurs des émulateurs lisent ; « Enregistrer l'identifiant » le crée sur le serveur.
 // « Réinitialiser le badge » : un badge écrit par Badge NFC (ou une Aime) redevient vierge (secteur 0 à la clé
 // d'usine) ; le compte reste sur le serveur.
+// Textes en dix langues (Lang.cs), LANGUE= dans BadgeNfc.ini, liste « Langue » dans la fenêtre.
+// BadgeNfc.exe --captures <dossier> : une image de la fenêtre par langue (vérification des traductions).
 
 using System.Text;
 
 ApplicationConfiguration.Initialize();
+var cli = Environment.GetCommandLineArgs();
+if (cli.Length >= 3 && cli[1] == "--captures")
+{
+    MainForm.Captures(cli[2]);
+    return;
+}
 Application.Run(new MainForm());
 
 sealed class Settings
@@ -24,6 +32,7 @@ sealed class Settings
     public string Reader = "";
     public bool Register = true;
     public string Registre = "";  // badges.csv: empty = next to the program; a folder or a .csv (e.g. a share)
+    public string Langue = "";    // fr, en, de, es, it, pt, nl, pl, zh, ja; empty = Windows' language
 
     static string PathName => Path.Combine(AppContext.BaseDirectory, "BadgeNfc.ini");
 
@@ -49,6 +58,7 @@ sealed class Settings
                 case "LECTEUR": s.Reader = v; break;
                 case "ENREGISTRER": s.Register = v != "0"; break;
                 case "REGISTRE": s.Registre = v; break;
+                case "LANGUE": s.Langue = v; break;
             }
         }
         return s;
@@ -62,7 +72,8 @@ sealed class Settings
                 "; Badge NFC\r\n" +
                 "SERVEUR=" + Host + "\r\nPORT=" + Port + "\r\nWEB=" + Web + "\r\nCLE=" + Key + "\r\nPREFIXE=" + Prefix +
                 "\r\nLECTEUR=" + Reader + "\r\nENREGISTRER=" + (Register ? "1" : "0") +
-                "\r\n; REGISTRE : dossier (ou fichier .csv) du registre des badges ; vide = à côté du programme\r\nREGISTRE=" + Registre + "\r\n", Encoding.UTF8);
+                "\r\n; REGISTRE : dossier (ou fichier .csv) du registre des badges ; vide = à côté du programme\r\nREGISTRE=" + Registre +
+                "\r\n; LANGUE : fr en de es it pt nl pl zh ja ; vide = langue de Windows\r\nLANGUE=" + Langue + "\r\n", Encoding.UTF8);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -76,52 +87,65 @@ sealed class MainForm : Form
     readonly NumericUpDown port = new() { Minimum = 1, Maximum = 65535, Width = 70 };
     readonly TextBox key = new() { Width = 160 };
     readonly TextBox prefix = new() { Width = 60, MaxLength = 8 };
-    readonly ComboBox reader = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
-    readonly Label badge = new() { AutoSize = true, Text = "Aucun badge lu." };
+    readonly ComboBox reader = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    readonly ComboBox lang = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+    readonly Label badge = new() { AutoSize = true };
     readonly TextBox code = new() { Width = 230, MaxLength = 29, Font = new Font(FontFamily.GenericMonospace, 11) };
-    readonly CheckBox register = new() { AutoSize = true, Text = "Enregistrer aussi le code sur le serveur (crée le compte)" };
-    readonly Button read = new() { Text = "Lire le badge", AutoSize = true };
-    readonly Button find = new() { Text = "Trouver un code libre", AutoSize = true };
-    readonly Button burn = new() { Text = "Écrire le badge", AutoSize = true, Enabled = false };
-    readonly Button check = new() { Text = "Vérifier ce code", AutoSize = true };
-    readonly Button useId = new() { Text = "Enregistrer l'identifiant", AutoSize = true, Enabled = false };
-    readonly Button wipe = new() { Text = "Réinitialiser le badge", AutoSize = true, Enabled = false };
+    readonly CheckBox register = new() { AutoSize = true };
+    readonly Button read = new() { AutoSize = true };
+    readonly Button find = new() { AutoSize = true };
+    readonly Button burn = new() { AutoSize = true, Enabled = false };
+    readonly Button check = new() { AutoSize = true };
+    readonly Button useId = new() { AutoSize = true, Enabled = false };
+    readonly Button wipe = new() { AutoSize = true, Enabled = false };
     readonly TextBox owner = new() { Width = 230, MaxLength = 80 };
-    readonly Button records = new() { Text = "Badges enregistrés…", AutoSize = true };
-    readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font(FontFamily.GenericMonospace, 9) };
+    readonly Button records = new() { AutoSize = true };
+    readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+    readonly Label lServer = new() { AutoSize = true }, lPort = new() { AutoSize = true }, lKey = new() { AutoSize = true },
+        lReader = new() { AutoSize = true }, lLang = new() { AutoSize = true }, lPrefix = new() { AutoSize = true },
+        lCode = new() { AutoSize = true }, lHint = new() { AutoSize = true, ForeColor = SystemColors.GrayText },
+        lOwner = new() { AutoSize = true }, lOwnerHint = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
+    readonly FlowLayoutPanel top = new() { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+    readonly Font baseFont, baseLog;
 
     string kind = "";       // vierge, aime, autre
     string existing = "";   // the code already on the badge
     string uidCode = "";    // the code its identifier gives
     string readUid = "";    // the badge last read
+    string badgeUid = "";   // shown in the badge line
 
-    public MainForm()
+    readonly bool quiet;  // pictures only: no reader, no log, no settings written
+
+    public MainForm(bool quiet = false)
     {
-        Text = "Badge NFC – préparer un badge pour les bornes";
-        Width = 740;
+        this.quiet = quiet;
+        L.Set(cfg.Langue);
+        Width = 760;
         Height = 620;
         StartPosition = FormStartPosition.CenterScreen;
+        baseFont = Font;
+        baseLog = new Font(FontFamily.GenericMonospace, 9);
         host.Text = cfg.Host;
         port.Value = Math.Clamp(cfg.Port, 1, 65535);
         key.Text = cfg.Key;
         prefix.Text = cfg.Prefix;
         register.Checked = cfg.Register;
+        foreach (var l in L.Langs)
+            lang.Items.Add(l.Name);
+        lang.SelectedIndex = L.Cur;
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
-        top.Controls.Add(Row(new Label { Text = "Serveur", AutoSize = true, Anchor = AnchorStyles.Left }, host,
-            new Label { Text = "Port", AutoSize = true }, port, new Label { Text = "Clé Aimedb", AutoSize = true }, key));
         var refresh = new Button { Text = "↻", Width = 30 };
-        top.Controls.Add(Row(new Label { Text = "Lecteur", AutoSize = true }, reader, refresh, read));
+        top.Controls.Add(Row(lServer, host, lPort, port, lKey, key));
+        top.Controls.Add(Row(lReader, reader, refresh, read, lLang, lang));
         top.Controls.Add(Row(badge));
-        top.Controls.Add(Row(new Label { Text = "Préfixe", AutoSize = true }, prefix, find, new Label { Text = "Code", AutoSize = true }, code, check));
-        top.Controls.Add(Row(new Label { AutoSize = true, ForeColor = SystemColors.GrayText,
-            Text = "Code (20 chiffres) : généré par « Trouver un code libre » ou saisi à la main (espaces et tirets retirés)." }));
-        top.Controls.Add(Row(new Label { Text = "Nom du joueur", AutoSize = true }, owner,
-            new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Text = "(facultatif, noté dans le registre des badges)" }));
+        top.Controls.Add(Row(lPrefix, prefix, find, lCode, code, check));
+        top.Controls.Add(Row(lHint));
+        top.Controls.Add(Row(lOwner, owner, lOwnerHint));
         top.Controls.Add(Row(register));
         top.Controls.Add(Row(burn, useId, wipe, records));
         Controls.Add(log);
         Controls.Add(top);
+        ApplyTexts();
 
         refresh.Click += (_, _) => FillReaders();
         read.Click += (_, _) => Run(ReadBadge);
@@ -131,21 +155,116 @@ sealed class MainForm : Form
         useId.Click += (_, _) => Run(UseId);
         wipe.Click += (_, _) => Run(Wipe);
         code.TextChanged += (_, _) => burn.Enabled = Valid(Digits(code.Text));
-        FormClosing += (_, _) => { Collect(); cfg.Save(); };
+        FormClosing += (_, _) => { if (!this.quiet) { Collect(); cfg.Save(); } };
         records.Click += (_, _) => ShowRecords();
+        lang.SelectedIndexChanged += (_, _) =>
+        {
+            L.Set(L.Langs[lang.SelectedIndex].Code);
+            cfg.Langue = L.Code;
+            ApplyTexts();
+        };
+        if (quiet)
+            return;
         FillReaders();
         Registre.Backup(cfg.Registre, Write);
         try
         {
             var n = Registre.ImportLog(cfg.Registre);
             if (n > 0)
-                Write("Registre des badges : " + n + " badge(s) repris du journal BadgeNfc.log.");
+                Write(L.T("reg.imported", n));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Write("Registre : reprise du journal impossible (" + e.Message + ").");
+            Write(L.T("reg.importfail", e.Message));
         }
-        Write("Pose un badge sur le lecteur puis « Lire le badge ».");
+        Write(L.T("start"));
+    }
+
+    // Every text of the window in the current language (and a font that shows it); the window widens if needed
+    void ApplyTexts()
+    {
+        SuspendLayout();
+        Font = L.UiFont(baseFont);
+        log.Font = L.LogFont(baseLog);
+        Text = L.T("title");
+        lServer.Text = L.T("lbl.server");
+        lPort.Text = L.T("lbl.port");
+        lKey.Text = L.T("lbl.key");
+        lReader.Text = L.T("lbl.reader");
+        lLang.Text = L.T("lbl.lang");
+        lPrefix.Text = L.T("lbl.prefix");
+        lCode.Text = L.T("lbl.code");
+        lHint.Text = L.T("hint.code");
+        lOwner.Text = L.T("lbl.owner");
+        lOwnerHint.Text = L.T("hint.owner");
+        register.Text = L.T("chk.register");
+        read.Text = L.T("btn.read");
+        find.Text = L.T("btn.find");
+        check.Text = L.T("btn.check");
+        burn.Text = L.T("btn.burn");
+        wipe.Text = L.T("btn.wipe");
+        records.Text = L.T("btn.records");
+        UpdateBadgeLine();
+        UpdateUseId();
+        ResumeLayout(true);
+        var need = top.PreferredSize.Width + (Width - ClientSize.Width) + 8;
+        if (Width < need)
+            Width = Math.Min(need, Screen.FromControl(this).WorkingArea.Width);
+    }
+
+    void UpdateBadgeLine() => badge.Text = badgeUid.Length == 0 ? L.T("badge.none") : L.T("badge.state", badgeUid, L.T("kind." + kind));
+
+    void UpdateUseId()
+    {
+        useId.Enabled = kind == "autre" && uidCode.Length == 20;
+        useId.Text = useId.Enabled ? L.T("btn.useid.code", uidCode) : L.T("btn.useid");
+    }
+
+    void SetBadge(string uid, string k)
+    {
+        badgeUid = uid;
+        kind = k;
+        Invoke(UpdateBadgeLine);
+    }
+
+    // One picture of the window per language, for checking the translations (BadgeNfc.exe --captures <folder>)
+    public static void Captures(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        foreach (var (codeL, _) in L.Langs)
+        {
+            using var f = new MainForm(true);
+            f.lang.SelectedIndex = Array.FindIndex(L.Langs, l => l.Code == codeL);
+            f.badgeUid = "04A1B2C3";
+            f.kind = "autre";
+            f.uidCode = "00000000000071000003";
+            f.ApplyTexts();
+            f.code.Text = "51234567890123456789";
+            f.owner.Text = codeL == "zh" ? "王小明" : codeL == "ja" ? "山田太郎" : "Alex";
+            f.log.AppendText("12:00:00 " + L.T("start") + "\r\n12:00:05 " + L.T("read.vierge") + "\r\n12:00:09 " +
+                L.T("find.free", "51234567890123456789", "127.0.0.1") + "\r\n12:00:15 " + L.T("burn.ok", "04A1B2C3", "51234567890123456789") +
+                "\r\n12:00:16 " + L.T("reg.ok", "51234567890123456789", 12) + "\r\n");
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-4000, 0);
+            f.Show();
+            Application.DoEvents();
+            using (var bmp = new Bitmap(f.Width, f.Height))
+            {
+                f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                bmp.Save(Path.Combine(dir, "fenetre-" + codeL + ".png"));
+            }
+            using (var r = new BadgesForm("", true))
+            {
+                r.StartPosition = FormStartPosition.Manual;
+                r.Location = new Point(-4000, 0);
+                r.Show();
+                Application.DoEvents();
+                using var bmp = new Bitmap(r.Width, r.Height);
+                r.DrawToBitmap(bmp, new Rectangle(0, 0, r.Width, r.Height));
+                bmp.Save(Path.Combine(dir, "badges-" + codeL + ".png"));
+            }
+            f.Close();
+        }
     }
 
     void ShowRecords()
@@ -156,8 +275,7 @@ sealed class MainForm : Form
             code.Text = e.Code;
             if (owner.Text.Trim().Length == 0)
                 owner.Text = e.Proprietaire;
-            Write("Code " + e.Code + " repris du registre" + (e.Proprietaire.Length > 0 ? " (" + e.Proprietaire + ")" : "") +
-                  " : pose un badge vierge (ou le sien) puis « Écrire le badge ». Le compte existe déjà, aucun nouveau n'est créé.");
+            Write(L.T("rec.chosen", e.Code, e.Proprietaire.Length > 0 ? " (" + e.Proprietaire + ")" : ""));
             burn.Focus();
         }
     }
@@ -184,7 +302,7 @@ sealed class MainForm : Form
             reader.Items.Add(r);
         if (reader.Items.Count == 0)
         {
-            Write("Aucun lecteur PC/SC trouvé (branche-le, puis ↻).");
+            Write(L.T("noreader"));
             return;
         }
         var i = 0;
@@ -224,6 +342,7 @@ sealed class MainForm : Form
         var was = buttons.Select(b => b.Enabled).ToArray();
         foreach (var b in buttons)
             b.Enabled = false;
+        lang.Enabled = false;
         var progress = new Progress<string>(Write);
         string? error;
         try
@@ -236,10 +355,10 @@ sealed class MainForm : Form
         }
         for (var i = 0; i < buttons.Length; i++)
             buttons[i].Enabled = was[i];
+        lang.Enabled = true;
         read.Enabled = find.Enabled = check.Enabled = true;
         burn.Enabled = Valid(Digits(code.Text));
-        useId.Enabled = kind == "autre" && uidCode.Length == 20;
-        useId.Text = useId.Enabled ? "Enregistrer l'identifiant (" + uidCode + ")" : "Enregistrer l'identifiant";
+        UpdateUseId();
         wipe.Enabled = kind.Length > 0;
         if (error != null)
         {
@@ -252,13 +371,13 @@ sealed class MainForm : Form
 
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(3) };
 
-    // "compte n°X — pseudos : A (Initial D Zero), …": the names come from the server's /badge/ page (frontend
-    // port); an older server without it gives only the number
+    // "compte n°X — pseudos : A (Initial D Zero), …": the names come from the server's /badge/ page;
+    // a server without it gives only the number
     string Who(int userId, string c)
     {
-        var who = "compte n°" + userId;
+        var who = L.T("who.account", userId);
         var names = Pseudos(c);
-        return names == null ? who : who + (names.Length > 0 ? " — pseudos : " + names : " — aucun pseudo de jeu enregistré");
+        return names == null ? who : who + (names.Length > 0 ? L.T("who.names", names) : L.T("who.nonames"));
     }
 
     // "A (compte), B (Initial D Zero)" from the server's /badge/ page; "" none; null page unavailable
@@ -271,7 +390,7 @@ sealed class MainForm : Form
             var root = doc.RootElement;
             var names = new List<string>();
             if (root.TryGetProperty("username", out var u) && u.GetString() is { Length: > 0 } un)
-                names.Add(un + " (compte)");
+                names.Add(L.T("name.account", un));
             if (root.TryGetProperty("profiles", out var ps))
                 foreach (var pr in ps.EnumerateArray())
                     names.Add(pr.GetProperty("name").GetString() + " (" + pr.GetProperty("game").GetString() + ")");
@@ -283,7 +402,8 @@ sealed class MainForm : Form
         }
     }
 
-    // A line in the badge record (badges.csv), with the account and names when the server gives them
+    // A line in the badge record (badges.csv), with the account and names when the server gives them.
+    // The type stays « écrit » / « identifiant » in the file, whatever the language.
     void Record(string c, string uid, string type, IProgress<string> p)
     {
         var compte = lastUser > 0 ? lastUser.ToString() : "";
@@ -304,44 +424,44 @@ sealed class MainForm : Form
 
     string? ReadBadge(IProgress<string> p)
     {
-        kind = existing = uidCode = readUid = "";
+        existing = uidCode = readUid = "";
+        kind = "";
         if (cfg.Reader.Length == 0)
-            return "Aucun lecteur choisi.";
+            return L.T("read.noreader");
         using var c = Badge.Open(cfg.Reader, out var why);
         if (c == null)
         {
-            Invoke(() => badge.Text = "Aucun badge lu.");
+            SetBadge("", "");
             return why;
         }
         uidCode = Badge.FromId(c.UidBytes);
         readUid = c.Uid;
-        var k = Badge.Kind(c, out existing);
-        kind = k ?? "autre";
-        var text = kind switch
+        var k = Badge.Kind(c, out existing) ?? "autre";
+        var text = k switch
         {
-            "vierge" => "MIFARE Classic vierge (clé d'usine) : on peut y écrire un code.",
-            "aime" => "Déjà une carte Aime" + (existing.Length > 0 ? " : code " + existing : "") + ". On peut le réécrire.",
-            _ => "Badge non inscriptible (NTAG, FeliCa ou clés inconnues) : son identifiant donne le code " + uidCode + ".",
+            "vierge" => L.T("read.vierge"),
+            "aime" => existing.Length > 0 ? L.T("read.aime.code", existing) : L.T("read.aime"),
+            _ => L.T("read.other", uidCode),
         };
-        p.Report("Badge " + c.Uid + " — " + text);
+        p.Report(L.T("badge.state", c.Uid, text));
         Badge.Beep(c);
-        var shown = existing.Length > 0 ? existing : kind == "autre" ? uidCode : "";
+        var shown = existing.Length > 0 ? existing : k == "autre" ? uidCode : "";
         if (shown.Length == 20)
         {
             try
             {
                 var a = Server().Lookup(shown);
-                p.Report(a.UserId > 0 ? "Sur le serveur : code " + shown + " = " + Who(a.UserId, shown) + "." : "Sur le serveur : code " + shown + " encore inconnu.");
+                p.Report(a.UserId > 0 ? L.T("srv.known", shown, Who(a.UserId, shown)) : L.T("srv.unknown", shown));
             }
             catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException)
             {
-                p.Report("Serveur injoignable : " + e.Message);
+                p.Report(L.T("srv.unreach", e.Message));
             }
         }
+        SetBadge(c.Uid, k);
         Invoke(() =>
         {
-            badge.Text = "Badge " + c.Uid + " : " + kind;
-            if (kind == "aime" && existing.Length == 20 && !Valid(Digits(code.Text)))
+            if (k == "aime" && existing.Length == 20 && !Valid(Digits(code.Text)))
                 code.Text = existing;
         });
         return null;
@@ -351,9 +471,9 @@ sealed class MainForm : Form
     {
         var pre = cfg.Prefix;
         if (pre.Length > 8)
-            return "Préfixe trop long.";
+            return L.T("find.long");
         if (pre.StartsWith('3') || pre.StartsWith("010"))
-            p.Report("Attention : les codes en 3… ou 010… sont pris pour des Banapass / cartes à puce par le serveur.");
+            p.Report(L.T("warn.prefix"));
         var db = Server();
         for (var i = 0; i < 25; i++)
         {
@@ -361,29 +481,29 @@ sealed class MainForm : Form
             var a = db.Lookup(c);
             if (a.UserId <= 0)
             {
-                p.Report("Code libre : " + c + " (aucune carte ne l'a sur " + cfg.Host + ").");
+                p.Report(L.T("find.free", c, cfg.Host));
                 Invoke(() => code.Text = c);
                 return null;
             }
-            p.Report(c + " déjà pris, un autre…");
+            p.Report(L.T("find.taken", c));
         }
-        return "Pas de code libre trouvé en 25 essais : change le préfixe.";
+        return L.T("find.none");
     }
 
     static void Warn(string c, IProgress<string> p)
     {
         if (c.StartsWith('3') || c.StartsWith("010"))
-            p.Report("Attention : un code en 3… ou 010… est pris pour une Banapass / carte à puce par le serveur.");
+            p.Report(L.T("warn.code"));
     }
 
     string? CheckCode(IProgress<string> p)
     {
         var c = Digits((string)Invoke(() => code.Text));
         if (!Valid(c))
-            return "Le code doit faire 20 chiffres (il en a " + c.Length + ").";
+            return L.T("code.len", c.Length);
         Warn(c, p);
         var a = Server().Lookup(c);
-        p.Report(a.UserId > 0 ? "Code " + c + " : déjà pris sur le serveur, " + Who(a.UserId, c) + "." : "Code " + c + " : libre sur le serveur.");
+        p.Report(a.UserId > 0 ? L.T("check.taken", c, Who(a.UserId, c)) : L.T("check.free", c));
         return null;
     }
 
@@ -391,36 +511,31 @@ sealed class MainForm : Form
     {
         var c0 = Digits((string)Invoke(() => code.Text));
         if (!Valid(c0))
-            return "Le code doit faire 20 chiffres (il en a " + c0.Length + ").";
+            return L.T("code.len", c0.Length);
         Warn(c0, p);
         // the badge is read again here, whatever an earlier « Lire le badge » found (or if it was never pressed):
         // the write never depends on a stale state
-        p.Report("Écriture : lecture du badge…");
+        p.Report(L.T("burn.reading"));
         using (var c = Badge.Open(cfg.Reader, out var why0))
         {
             if (c == null)
-                return "Écriture impossible : " + why0 + ".";
+                return L.T("burn.noopen", why0);
             var k = Badge.Kind(c, out var onCard);
             readUid = c.Uid;
             uidCode = Badge.FromId(c.UidBytes);
             if (k == null)
             {
-                kind = "autre";
                 existing = "";
-                Invoke(() => badge.Text = "Badge " + c.Uid + " : autre");
-                return "Ce badge ne peut pas être écrit (NTAG, FeliCa, Banapass ou clés inconnues) : rien n'a été écrit ni enregistré.\r\n" +
-                       "Son identifiant donne déjà le code " + uidCode + " : « Enregistrer l'identifiant » crée son compte.";
+                SetBadge(c.Uid, "autre");
+                return L.T("burn.notwritable", uidCode);
             }
-            kind = k;
             existing = onCard;
-            p.Report("Badge " + c.Uid + " : " + (k == "vierge" ? "vierge (clé d'usine)" : "carte Aime" + (onCard.Length > 0 ? ", code " + onCard : "")) + ".");
-            Invoke(() => badge.Text = "Badge " + c.Uid + " : " + k);
+            p.Report(k == "vierge" ? L.T("burn.state.vierge", c.Uid) : onCard.Length > 0 ? L.T("burn.state.aimecode", c.Uid, onCard) : L.T("burn.state.aime", c.Uid));
+            SetBadge(c.Uid, k);
         }
         if (kind == "aime" && existing.Length == 20 && existing != c0)
         {
-            var ok = (DialogResult)Invoke(() => MessageBox.Show(this,
-                "Ce badge porte déjà le code " + existing + ".\r\nLe remplacer par " + c0 + " ?\r\n(le compte de l'ancien code reste sur le serveur)",
-                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
+            var ok = (DialogResult)Invoke(() => MessageBox.Show(this, L.T("burn.replace", existing, c0), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
             if (ok != DialogResult.Yes)
                 return null;
         }
@@ -429,27 +544,24 @@ sealed class MainForm : Form
         if (a.UserId > 0 && c0 != existing)
         {
             var who = Who(a.UserId, c0);
-            p.Report("Code " + c0 + " : déjà pris, " + who + ".");
-            var same = (DialogResult)Invoke(() => MessageBox.Show(this,
-                "Le code " + c0 + " appartient déjà à un compte :\r\n" + who + "\r\n\r\n" +
-                "Vérifie que c'est bien le tien.\r\nÉcrire quand même ce badge pour ce compte ?\r\n(le badge deviendra une copie de cette carte et jouera sur le même compte)",
-                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
+            p.Report(L.T("burn.taken", c0, who));
+            var same = (DialogResult)Invoke(() => MessageBox.Show(this, L.T("burn.takenq", c0, who), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
             if (same != DialogResult.Yes)
                 return null;
         }
         using (var c = Badge.Open(cfg.Reader, out var why))
         {
             if (c == null)
-                return "Écriture impossible : " + why + " (badge retiré ?).";
+                return L.T("burn.gone", why);
             if (c.Uid != readUid)
-                return "Ce n'est plus le même badge sur le lecteur (" + c.Uid + " au lieu de " + readUid + ") : rien n'a été écrit.";
-            p.Report("Écriture du code " + c0 + " (" + (kind == "aime" ? "clé Aime" : "clé d'usine") + ")…");
+                return L.T("changed.nowrite", c.Uid, readUid);
+            p.Report(L.T("burn.writing", c0, kind == "aime" ? L.T("key.aime") : L.T("key.factory")));
             if (!Badge.Burn(c, c0, kind == "aime", out why))
-                return "Écriture ratée : " + why + ". Rien n'a été enregistré sur le serveur.";
+                return L.T("burn.failed", why);
             Badge.Beep(c);
-            p.Report("✓ Badge " + c.Uid + " écrit et relu : code " + c0 + ", clé Aime.");
-            kind = "aime";
+            p.Report(L.T("burn.ok", c.Uid, c0));
             existing = c0;
+            SetBadge(c.Uid, "aime");
         }
         lastUser = 0;
         string? err = null;
@@ -469,10 +581,9 @@ sealed class MainForm : Form
     string? Wipe(IProgress<string> p)
     {
         if (kind.Length == 0 || readUid.Length == 0)
-            return "Lis d'abord le badge.";
+            return L.T("readfirst");
         if (kind == "autre")
-            return "Rien à effacer sur ce badge : ce n'est pas un MIFARE Classic que Badge NFC sait ouvrir " +
-                   "(Banapass, autre clé, NTAG ou FeliCa). Son code vient de son identifiant, gravé dans la puce.";
+            return L.T("wipe.nothing");
         var shown = existing.Length == 20 ? existing : "";
         var who = "";
         if (shown.Length > 0)
@@ -480,36 +591,33 @@ sealed class MainForm : Form
             try
             {
                 var a = Server().Lookup(shown);
-                who = a.UserId > 0 ? "Sur le serveur : " + Who(a.UserId, shown) + "." : "Sur le serveur : ce code n'a pas de compte.";
+                who = a.UserId > 0 ? L.T("wipe.srv", Who(a.UserId, shown)) : L.T("wipe.srvnone");
             }
             catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException)
             {
-                who = "Serveur injoignable, compte inconnu (" + e.Message + ").";
+                who = L.T("wipe.unreach", e.Message);
             }
             p.Report("Code " + shown + " — " + who);
         }
-        var question = (shown.Length > 0 ? "Effacer le code " + shown + " de ce badge ?\r\n\r\n" + who : "Remettre ce badge à l'état vierge ?") +
-            "\r\n\r\nLe compte sur le serveur n'est pas supprimé, seul le badge redevient vierge (clé d'usine)." +
-            "\r\nLe bloc 0 (constructeur) et les autres secteurs ne sont pas touchés.";
+        var question = (shown.Length > 0 ? L.T("wipe.q.code", shown, who) : L.T("wipe.q.blank")) + L.T("wipe.q.tail");
         var ok = (DialogResult)Invoke(() => MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2));
         if (ok != DialogResult.Yes)
         {
-            p.Report("Réinitialisation annulée.");
+            p.Report(L.T("wipe.cancel"));
             return null;
         }
         using var c = Badge.Open(cfg.Reader, out var why);
         if (c == null)
             return why;
         if (c.Uid != readUid)
-            return "Ce n'est plus le même badge sur le lecteur (" + c.Uid + " au lieu de " + readUid + ") : relis-le.";
-        p.Report("Réinitialisation du badge " + c.Uid + "…");
+            return L.T("changed.reread", c.Uid, readUid);
+        p.Report(L.T("wipe.start", c.Uid));
         if (!Badge.Wipe(c, p.Report, out var deja, out why))
-            return "Réinitialisation ratée : " + why;
+            return L.T("wipe.failed", why);
         Badge.Beep(c);
-        p.Report(deja ? "Ce badge était déjà vierge : rien n'a été écrit." : "✓ Badge " + c.Uid + " vierge (clé d'usine)" + (shown.Length > 0 ? ", le code " + shown + " n'y est plus" : "") + ". Le compte du serveur est intact.");
-        kind = "vierge";
+        p.Report(deja ? L.T("wipe.already") : shown.Length > 0 ? L.T("wipe.okcode", c.Uid, shown) : L.T("wipe.ok", c.Uid));
         existing = "";
-        Invoke(() => badge.Text = "Badge " + c.Uid + " : vierge");
+        SetBadge(c.Uid, "vierge");
         return null;
     }
 
@@ -518,9 +626,9 @@ sealed class MainForm : Form
     string? UseId(IProgress<string> p)
     {
         if (uidCode.Length != 20)
-            return "Lis d'abord le badge.";
+            return L.T("readfirst");
         if (kind != "autre")
-            return "Ce badge peut être écrit : utilise « Écrire le badge », qui enregistre le code écrit (un seul compte).";
+            return L.T("useid.writable");
         lastUser = 0;
         var err = RegisterCode(Server(), uidCode, p);
         if (lastUser > 0)
@@ -536,14 +644,14 @@ sealed class MainForm : Form
         if (a.UserId > 0)
         {
             lastUser = a.UserId;
-            p.Report("Le code " + c + " est déjà enregistré : " + Who(a.UserId, c) + ". Rien à faire.");
+            p.Report(L.T("reg.already", c, Who(a.UserId, c)));
             return null;
         }
         a = db.Register(c);
         if (a.UserId <= 0)
-            return "Le serveur refuse l'inscription (statut " + a.Status + ") : allow_user_registration désactivé ? La borne pourra quand même créer le compte au premier passage.";
+            return L.T("reg.refused", a.Status);
         lastUser = a.UserId;
-        p.Report("✓ Enregistré sur le serveur : code " + c + " = compte n°" + a.UserId + ".");
+        p.Report(L.T("reg.ok", c, a.UserId));
         return null;
     }
 }

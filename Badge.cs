@@ -54,12 +54,12 @@ static class Badge
         var c = new Card();
         if (WinSCard.Establish(out c.Ctx) != 0)
         {
-            why = "service Carte à puce (PC/SC) indisponible";
+            why = L.T("open.pcsc");
             return null;
         }
         if (WinSCard.Connect(c.Ctx, reader, ShareShared, ProtoAny, out c.Handle, out c.Proto) != 0)
         {
-            why = "aucun badge sur le lecteur";
+            why = L.T("open.nobadge");
             c.Dispose();
             return null;
         }
@@ -67,7 +67,7 @@ static class Badge
         var n = uid.Length;
         if (!Apdu(c, new byte[] { 0xFF, 0xCA, 0x00, 0x00, 0x00 }, uid, ref n) || n < 4 || n > 10)
         {
-            why = "identifiant du badge illisible";
+            why = L.T("open.uid");
             c.Dispose();
             return null;
         }
@@ -156,14 +156,14 @@ static class Badge
         var opened = aime ? Auth(c, AimeKey, 0x61) || (Reset(c) && Auth(c, AimeKey, 0x60)) : Auth(c, DefaultKey, 0x60);
         if (!opened)
         {
-            why = "le secteur 0 refuse la clé";
+            why = L.T("b.key");
             return false;
         }
         var block2 = new byte[16];
         ToBcd(accessCode).CopyTo(block2, 6);
         if (!Write(c, 1, new byte[16]) || !Write(c, 2, block2))
         {
-            why = "écriture des blocs 1 et 2 refusée";
+            why = L.T("b.b12");
             return false;
         }
         var trailer = new byte[16];
@@ -172,19 +172,19 @@ static class Badge
         AimeKey.CopyTo(trailer, 10);
         if (!Write(c, 3, trailer))
         {
-            why = "écriture des clés (bloc 3) refusée : le code est écrit, les clés sont restées celles d'avant";
+            why = L.T("b.b3");
             return false;
         }
         c.Reset();
         if (!Auth(c, AimeKey, 0x60))
         {
-            why = "relecture : la clé Aime est refusée";
+            why = L.T("b.v1");
             return false;
         }
         var check = Read(c, 2);
         if (check == null || !FromBcd(check.AsSpan(6, 10), out var back) || back != accessCode)
         {
-            why = "relecture : le code lu n'est pas celui écrit";
+            why = L.T("b.v2");
             return false;
         }
         return true;
@@ -225,13 +225,13 @@ static class Badge
         var f = AccessOf(FactoryTrailer);
         if (f == null || f[0] != 0 || f[1] != 0 || f[2] != 0 || f[3] != 1)
         {
-            why = "valeur usine du bloc 3 incohérente (rien n'a été écrit)";
+            why = L.T("w.factorybad");
             return false;
         }
 
         var tries = new (byte[] Key, byte Type, string Name)[]
         {
-            (AimeKey, 0x60, "clé Aime A"), (AimeKey, 0x61, "clé Aime B"), (DefaultKey, 0x60, "clé d'usine A"), (DefaultKey, 0x61, "clé d'usine B"),
+            (AimeKey, 0x60, L.T("key.aime") + " A"), (AimeKey, 0x61, L.T("key.aime") + " B"), (DefaultKey, 0x60, L.T("key.factory") + " A"), (DefaultKey, 0x61, L.T("key.factory") + " B"),
         };
         (byte[] Key, byte Type, string Name)? use = null;
         var opened = false;
@@ -245,16 +245,16 @@ static class Badge
             var acc = tr == null ? null : AccessOf(tr);
             if (tr == null || acc == null)
             {
-                log("Secteur 0 ouvert (" + t.Name + "), mais ses bits d'accès sont illisibles.");
+                log(L.T("w.bitsunread", t.Name));
                 continue;
             }
             var bits = Convert.ToHexString(tr.AsSpan(6, 4));
             if (!CanWipe(acc, t.Type))
             {
-                log("Secteur 0 ouvert (" + t.Name + "), bits d'accès " + bits + " : cette clé ne peut pas tout réécrire.");
+                log(L.T("w.bitsno", t.Name, bits));
                 continue;
             }
-            log("Secteur 0 ouvert avec la " + t.Name + ", bits d'accès " + bits + " : réécriture permise.");
+            log(L.T("w.bitsok", t.Name, bits));
             if (ReferenceEquals(t.Key, DefaultKey))
             {
                 var b1 = Read(c, 1);
@@ -271,8 +271,8 @@ static class Badge
         if (use is not { } u)
         {
             why = opened
-                ? "les bits d'accès du secteur 0 ne permettent pas de le remettre à zéro (rien n'a été écrit)"
-                : "le secteur 0 refuse la clé Aime et la clé d'usine (rien n'a été écrit)";
+                ? L.T("w.noperm")
+                : L.T("w.nokey");
             return false;
         }
 
@@ -280,31 +280,31 @@ static class Badge
         var zero = new byte[16];
         if (!Write(c, 1, zero) || !Write(c, 2, zero))
         {
-            why = "écriture des blocs 1 et 2 refusée (les clés n'ont pas été touchées)";
+            why = L.T("w.b12");
             return false;
         }
         var r1 = Read(c, 1);
         var r2 = Read(c, 2);
         if (r1 == null || r2 == null || r1.Any(x => x != 0) || r2.Any(x => x != 0))
         {
-            why = "relecture des blocs 1 et 2 : pas à zéro (les clés n'ont pas été touchées)";
+            why = L.T("w.v12");
             return false;
         }
-        log("Blocs 1 et 2 remis à zéro et relus.");
+        log(L.T("w.zeroed"));
 
         // 2. the trailer, last
         if (!Write(c, 3, FactoryTrailer))
         {
-            why = "écriture du bloc 3 refusée : le code est effacé mais les clés sont restées celles d'avant (" + u.Name + ")";
+            why = L.T("w.b3", u.Name);
             return false;
         }
-        log("Bloc 3 écrit : clés d'usine FFFFFFFFFFFF, bits d'accès FF078069.");
+        log(L.T("w.b3ok"));
 
         // 3. read back with the factory key
         c.Reset();
         if (!Auth(c, DefaultKey, 0x60))
         {
-            why = "relecture : la clé d'usine est refusée";
+            why = L.T("w.vkey");
             return false;
         }
         var v1 = Read(c, 1);
@@ -312,10 +312,10 @@ static class Badge
         var v3 = Read(c, 3);
         if (v1 == null || v2 == null || v3 == null || v1.Any(x => x != 0) || v2.Any(x => x != 0) || !v3.AsSpan(6, 4).SequenceEqual(FactoryTrailer.AsSpan(6, 4)))
         {
-            why = "relecture avec la clé d'usine : le secteur 0 n'est pas vierge";
+            why = L.T("w.vblank");
             return false;
         }
-        log("Relu avec la clé d'usine : blocs 1-2 à zéro, bits d'accès FF078069.");
+        log(L.T("w.verified"));
         return true;
     }
 

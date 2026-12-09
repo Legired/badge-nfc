@@ -35,7 +35,7 @@ static partial class Registre
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                log("Registre : copie de sauvegarde de " + f + " impossible (" + e.Message + ").");
+                log(L.T("r.bakfail", f, e.Message));
             }
         }
     }
@@ -51,7 +51,7 @@ static partial class Registre
             try
             {
                 Append(main, line);
-                return "Registre : badge noté dans " + main + ".";
+                return L.T("r.noted", main);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -64,14 +64,14 @@ static partial class Registre
             try
             {
                 Append(Local, line);
-                return "Registre partagé " + main + " injoignable (" + failed + ") : badge noté dans le registre local " + Local + ".";
+                return L.T("r.shared", main, failed, Local);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 failed = ex.Message;
             }
         }
-        return "✗ Registre : badge NON noté (" + failed + "). Note le code à la main : " + e.Code;
+        return L.T("r.notnoted", failed, e.Code);
     }
 
     static void Append(string file, string line)
@@ -127,10 +127,10 @@ static partial class Registre
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                notes.Add(f + " illisible : " + e.Message);
+                notes.Add(L.T("r.unreadable", f, e.Message));
             }
         }
-        where = notes.Count > 0 ? string.Join(", ", notes) : "aucun registre encore (" + files[0] + ")";
+        where = notes.Count > 0 ? string.Join(", ", notes) : L.T("r.none", files[0]);
         return list;
     }
 

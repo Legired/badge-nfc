@@ -1,10 +1,13 @@
 # Badge NFC
 
+*[English](README.en.md)*
+
 Prépare des badges NFC pour les bornes d'arcade qui lisent les cartes **Aime** (SEGA) : un badge MIFARE Classic
 vierge devient une carte Aime avec son propre code d'accès, enregistré sur un serveur Aimedb
 (ARTEMiS, ArcServer…). Le joueur garde ensuite ses profils de jeu sur ce badge.
 
-Programme Windows (un seul `.exe`, rien à installer), en français.
+Programme Windows (un seul `.exe`, rien à installer) en dix langues : français, English, Deutsch, Español,
+Italiano, Português, Nederlands, Polski, 简体中文, 日本語 (liste « Langue » dans la fenêtre).
 
 ## Lecteurs compatibles
 
@@ -53,6 +56,7 @@ joueur retrouve son compte (aucun nouveau compte n'est créé). **Exporter…** 
 | `PREFIXE`     | début des codes tirés au hasard                                                        | `5`                 |
 | `LECTEUR`     | nom (ou partie du nom) du lecteur à choisir                                            | le premier          |
 | `ENREGISTRER` | `1` : enregistrer le code écrit sur le serveur ; `0` : écrire le badge seulement       | `1`                 |
+| `LANGUE`      | `fr` `en` `de` `es` `it` `pt` `nl` `pl` `zh` `ja`                                      | langue de Windows (sinon anglais) |
 | `REGISTRE`    | dossier (ou fichier `.csv`) du registre des badges, par ex. un partage réseau commun à plusieurs postes ; s'il est injoignable, le registre local est utilisé | à côté du programme |
 
 Tout se fait aussi dans la fenêtre ; les réglages sont enregistrés à la fermeture. Le journal de chaque opération
