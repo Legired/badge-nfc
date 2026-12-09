@@ -71,11 +71,12 @@ sealed class MainForm : Form
     readonly TextBox prefix = new() { Width = 60, MaxLength = 8 };
     readonly ComboBox reader = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
     readonly Label badge = new() { AutoSize = true, Text = "Aucun badge lu." };
-    readonly TextBox code = new() { Width = 200, MaxLength = 20, Font = new Font(FontFamily.GenericMonospace, 11) };
+    readonly TextBox code = new() { Width = 230, MaxLength = 29, Font = new Font(FontFamily.GenericMonospace, 11) };
     readonly CheckBox register = new() { AutoSize = true, Text = "Enregistrer aussi le code sur le serveur (crée le compte)" };
     readonly Button read = new() { Text = "Lire le badge", AutoSize = true };
     readonly Button find = new() { Text = "Trouver un code libre", AutoSize = true };
     readonly Button burn = new() { Text = "Écrire le badge", AutoSize = true, Enabled = false };
+    readonly Button check = new() { Text = "Vérifier ce code", AutoSize = true };
     readonly Button useId = new() { Text = "Enregistrer l'identifiant", AutoSize = true, Enabled = false };
     readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font(FontFamily.GenericMonospace, 9) };
 
@@ -86,7 +87,7 @@ sealed class MainForm : Form
     public MainForm()
     {
         Text = "Badge NFC – préparer un badge pour les bornes";
-        Width = 640;
+        Width = 740;
         Height = 560;
         StartPosition = FormStartPosition.CenterScreen;
         host.Text = cfg.Host;
@@ -101,7 +102,9 @@ sealed class MainForm : Form
         var refresh = new Button { Text = "↻", Width = 30 };
         top.Controls.Add(Row(new Label { Text = "Lecteur", AutoSize = true }, reader, refresh, read));
         top.Controls.Add(Row(badge));
-        top.Controls.Add(Row(new Label { Text = "Préfixe", AutoSize = true }, prefix, find, new Label { Text = "Code", AutoSize = true }, code));
+        top.Controls.Add(Row(new Label { Text = "Préfixe", AutoSize = true }, prefix, find, new Label { Text = "Code", AutoSize = true }, code, check));
+        top.Controls.Add(Row(new Label { AutoSize = true, ForeColor = SystemColors.GrayText,
+            Text = "Code (20 chiffres) : généré par « Trouver un code libre » ou saisi à la main (espaces et tirets retirés)." }));
         top.Controls.Add(Row(register));
         top.Controls.Add(Row(burn, useId));
         Controls.Add(log);
@@ -110,9 +113,10 @@ sealed class MainForm : Form
         refresh.Click += (_, _) => FillReaders();
         read.Click += (_, _) => Run(ReadBadge);
         find.Click += (_, _) => Run(FindCode);
+        check.Click += (_, _) => Run(CheckCode);
         burn.Click += (_, _) => Run(Burn);
         useId.Click += (_, _) => Run(UseId);
-        code.TextChanged += (_, _) => burn.Enabled = kind is "vierge" or "aime" && Valid(code.Text);
+        code.TextChanged += (_, _) => burn.Enabled = kind is "vierge" or "aime" && Valid(Digits(code.Text));
         FormClosing += (_, _) => { Collect(); cfg.Save(); };
         FillReaders();
         Write("Pose un badge sur le lecteur puis « Lire le badge ».");
@@ -128,6 +132,8 @@ sealed class MainForm : Form
         }
         return p;
     }
+
+    static string Digits(string s) => new(s.Where(char.IsAsciiDigit).ToArray());
 
     static bool Valid(string s) => s.Length == 20 && s.All(char.IsAsciiDigit) && s != new string('0', 20);
 
@@ -164,7 +170,7 @@ sealed class MainForm : Form
     async void Run(Func<IProgress<string>, string?> step)
     {
         Collect();
-        var buttons = new[] { read, find, burn, useId };
+        var buttons = new[] { read, find, check, burn, useId };
         var was = buttons.Select(b => b.Enabled).ToArray();
         foreach (var b in buttons)
             b.Enabled = false;
@@ -180,8 +186,8 @@ sealed class MainForm : Form
         }
         for (var i = 0; i < buttons.Length; i++)
             buttons[i].Enabled = was[i];
-        read.Enabled = find.Enabled = true;
-        burn.Enabled = kind is "vierge" or "aime" && Valid(code.Text);
+        read.Enabled = find.Enabled = check.Enabled = true;
+        burn.Enabled = kind is "vierge" or "aime" && Valid(Digits(code.Text));
         useId.Enabled = uidCode.Length == 20;
         if (error != null)
         {
@@ -230,7 +236,7 @@ sealed class MainForm : Form
         Invoke(() =>
         {
             badge.Text = "Badge " + c.Uid + " : " + kind;
-            if (kind == "aime" && existing.Length == 20 && !Valid(code.Text))
+            if (kind == "aime" && existing.Length == 20 && !Valid(Digits(code.Text)))
                 code.Text = existing;
         });
         return null;
@@ -259,11 +265,29 @@ sealed class MainForm : Form
         return "Pas de code libre trouvé en 25 essais : change le préfixe.";
     }
 
+    static void Warn(string c, IProgress<string> p)
+    {
+        if (c.StartsWith('3') || c.StartsWith("010"))
+            p.Report("Attention : un code en 3… ou 010… est pris pour une Banapass / carte à puce par le serveur.");
+    }
+
+    string? CheckCode(IProgress<string> p)
+    {
+        var c = Digits((string)Invoke(() => code.Text));
+        if (!Valid(c))
+            return "Le code doit faire 20 chiffres (il en a " + c.Length + ").";
+        Warn(c, p);
+        var a = Server().Lookup(c);
+        p.Report(a.UserId > 0 ? "Code " + c + " : déjà le compte n°" + a.UserId + " sur le serveur." : "Code " + c + " : libre sur le serveur.");
+        return null;
+    }
+
     string? Burn(IProgress<string> p)
     {
-        var c0 = code.Text;
+        var c0 = Digits((string)Invoke(() => code.Text));
         if (!Valid(c0))
-            return "Le code doit faire 20 chiffres.";
+            return "Le code doit faire 20 chiffres (il en a " + c0.Length + ").";
+        Warn(c0, p);
         if (kind == "aime" && existing.Length == 20 && existing != c0)
         {
             var ok = (DialogResult)Invoke(() => MessageBox.Show(this,
@@ -278,7 +302,14 @@ sealed class MainForm : Form
             db = Server();
             var a = db.Lookup(c0);
             if (a.UserId > 0 && c0 != existing)
-                return "Le code " + c0 + " est déjà au compte n°" + a.UserId + " : « Trouver un code libre ».";
+            {
+                var same = (DialogResult)Invoke(() => MessageBox.Show(this,
+                    "Le code " + c0 + " appartient déjà au compte n°" + a.UserId + " sur le serveur.\r\n\r\n" +
+                    "Écrire quand même ce badge pour ce compte ?\r\n(le badge deviendra une copie de cette carte et jouera sur le même compte)",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
+                if (same != DialogResult.Yes)
+                    return null;
+            }
         }
         using (var c = Badge.Open(cfg.Reader, out var why))
         {
