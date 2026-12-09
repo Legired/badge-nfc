@@ -6,6 +6,8 @@
 //      vraie carte Aime ; puis le code est enregistré sur le serveur (un nouveau compte)
 // Un badge qu'on ne peut pas écrire (NTAG, FeliCa, clés inconnues) : son identifiant donne déjà un code,
 // celui que les lecteurs des émulateurs lisent ; « Enregistrer l'identifiant » le crée sur le serveur.
+// « Réinitialiser le badge » : un badge écrit par Badge NFC (ou une Aime) redevient vierge (secteur 0 à la clé
+// d'usine) ; le compte reste sur le serveur.
 
 using System.Text;
 
@@ -80,11 +82,13 @@ sealed class MainForm : Form
     readonly Button burn = new() { Text = "Écrire le badge", AutoSize = true, Enabled = false };
     readonly Button check = new() { Text = "Vérifier ce code", AutoSize = true };
     readonly Button useId = new() { Text = "Enregistrer l'identifiant", AutoSize = true, Enabled = false };
+    readonly Button wipe = new() { Text = "Réinitialiser le badge", AutoSize = true, Enabled = false };
     readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font(FontFamily.GenericMonospace, 9) };
 
     string kind = "";       // vierge, aime, autre
     string existing = "";   // the code already on the badge
     string uidCode = "";    // the code its identifier gives
+    string readUid = "";    // the badge last read
 
     public MainForm()
     {
@@ -108,7 +112,7 @@ sealed class MainForm : Form
         top.Controls.Add(Row(new Label { AutoSize = true, ForeColor = SystemColors.GrayText,
             Text = "Code (20 chiffres) : généré par « Trouver un code libre » ou saisi à la main (espaces et tirets retirés)." }));
         top.Controls.Add(Row(register));
-        top.Controls.Add(Row(burn, useId));
+        top.Controls.Add(Row(burn, useId, wipe));
         Controls.Add(log);
         Controls.Add(top);
 
@@ -118,6 +122,7 @@ sealed class MainForm : Form
         check.Click += (_, _) => Run(CheckCode);
         burn.Click += (_, _) => Run(Burn);
         useId.Click += (_, _) => Run(UseId);
+        wipe.Click += (_, _) => Run(Wipe);
         code.TextChanged += (_, _) => burn.Enabled = kind is "vierge" or "aime" && Valid(Digits(code.Text));
         FormClosing += (_, _) => { Collect(); cfg.Save(); };
         FillReaders();
@@ -172,7 +177,7 @@ sealed class MainForm : Form
     async void Run(Func<IProgress<string>, string?> step)
     {
         Collect();
-        var buttons = new[] { read, find, check, burn, useId };
+        var buttons = new[] { read, find, check, burn, useId, wipe };
         var was = buttons.Select(b => b.Enabled).ToArray();
         foreach (var b in buttons)
             b.Enabled = false;
@@ -191,6 +196,7 @@ sealed class MainForm : Form
         read.Enabled = find.Enabled = check.Enabled = true;
         burn.Enabled = kind is "vierge" or "aime" && Valid(Digits(code.Text));
         useId.Enabled = uidCode.Length == 20;
+        wipe.Enabled = kind.Length > 0;
         if (error != null)
         {
             Write("✗ " + error);
@@ -228,7 +234,7 @@ sealed class MainForm : Form
 
     string? ReadBadge(IProgress<string> p)
     {
-        kind = existing = uidCode = "";
+        kind = existing = uidCode = readUid = "";
         if (cfg.Reader.Length == 0)
             return "Aucun lecteur choisi.";
         using var c = Badge.Open(cfg.Reader, out var why);
@@ -238,6 +244,7 @@ sealed class MainForm : Form
             return why;
         }
         uidCode = Badge.FromId(c.UidBytes);
+        readUid = c.Uid;
         var k = Badge.Kind(c, out existing);
         kind = k ?? "autre";
         var text = kind switch
@@ -349,6 +356,54 @@ sealed class MainForm : Form
             existing = c0;
         }
         return cfg.Register ? RegisterCode(db, c0, p) : null;
+    }
+
+    // Sector 0 back to blank (factory key): only the badge changes, the server's account stays
+    string? Wipe(IProgress<string> p)
+    {
+        if (kind.Length == 0 || readUid.Length == 0)
+            return "Lis d'abord le badge.";
+        if (kind == "autre")
+            return "Rien à effacer sur ce badge : ce n'est pas un MIFARE Classic que Badge NFC sait ouvrir " +
+                   "(Banapass, autre clé, NTAG ou FeliCa). Son code vient de son identifiant, gravé dans la puce.";
+        var shown = existing.Length == 20 ? existing : "";
+        var who = "";
+        if (shown.Length > 0)
+        {
+            try
+            {
+                var a = Server().Lookup(shown);
+                who = a.UserId > 0 ? "Sur le serveur : " + Who(a.UserId, shown) + "." : "Sur le serveur : ce code n'a pas de compte.";
+            }
+            catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException)
+            {
+                who = "Serveur injoignable, compte inconnu (" + e.Message + ").";
+            }
+            p.Report("Code " + shown + " — " + who);
+        }
+        var question = (shown.Length > 0 ? "Effacer le code " + shown + " de ce badge ?\r\n\r\n" + who : "Remettre ce badge à l'état vierge ?") +
+            "\r\n\r\nLe compte sur le serveur n'est pas supprimé, seul le badge redevient vierge (clé d'usine)." +
+            "\r\nLe bloc 0 (constructeur) et les autres secteurs ne sont pas touchés.";
+        var ok = (DialogResult)Invoke(() => MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2));
+        if (ok != DialogResult.Yes)
+        {
+            p.Report("Réinitialisation annulée.");
+            return null;
+        }
+        using var c = Badge.Open(cfg.Reader, out var why);
+        if (c == null)
+            return why;
+        if (c.Uid != readUid)
+            return "Ce n'est plus le même badge sur le lecteur (" + c.Uid + " au lieu de " + readUid + ") : relis-le.";
+        p.Report("Réinitialisation du badge " + c.Uid + "…");
+        if (!Badge.Wipe(c, p.Report, out var deja, out why))
+            return "Réinitialisation ratée : " + why;
+        Badge.Beep(c);
+        p.Report(deja ? "Ce badge était déjà vierge : rien n'a été écrit." : "✓ Badge " + c.Uid + " vierge (clé d'usine)" + (shown.Length > 0 ? ", le code " + shown + " n'y est plus" : "") + ". Le compte du serveur est intact.");
+        kind = "vierge";
+        existing = "";
+        Invoke(() => badge.Text = "Badge " + c.Uid + " : vierge");
+        return null;
     }
 
     string? UseId(IProgress<string> p)
