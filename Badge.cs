@@ -113,7 +113,17 @@ static class Badge
     }
 
     // What the badge is now: "vierge" (default key), "aime" (Aime key, its code in code), or null (unknown keys)
+    // Tried twice: a badge just laid on the reader sometimes refuses its first authentication
     public static string? Kind(Card c, out string code)
+    {
+        var k = KindOnce(c, out code);
+        if (k != null)
+            return k;
+        c.Reset();
+        return KindOnce(c, out code);
+    }
+
+    static string? KindOnce(Card c, out string code)
     {
         code = "";
         if (Auth(c, DefaultKey, 0x60))

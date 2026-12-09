@@ -123,7 +123,7 @@ sealed class MainForm : Form
         burn.Click += (_, _) => Run(Burn);
         useId.Click += (_, _) => Run(UseId);
         wipe.Click += (_, _) => Run(Wipe);
-        code.TextChanged += (_, _) => burn.Enabled = kind is "vierge" or "aime" && Valid(Digits(code.Text));
+        code.TextChanged += (_, _) => burn.Enabled = Valid(Digits(code.Text));
         FormClosing += (_, _) => { Collect(); cfg.Save(); };
         FillReaders();
         Write("Pose un badge sur le lecteur puis « Lire le badge ».");
@@ -171,7 +171,17 @@ sealed class MainForm : Form
         cfg.Register = register.Checked;
     }
 
-    void Write(string line) => log.AppendText(DateTime.Now.ToString("HH:mm:ss ") + line + "\r\n");
+    // The window's log, also kept in BadgeNfc.log next to the program (codes written, accounts created)
+    void Write(string line)
+    {
+        log.AppendText(DateTime.Now.ToString("HH:mm:ss ") + line + "\r\n");
+        try
+        {
+            File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "BadgeNfc.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + line + "\r\n", Encoding.UTF8);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
 
     // Runs one step off the window's thread, the buttons greyed meanwhile
     async void Run(Func<IProgress<string>, string?> step)
@@ -194,8 +204,9 @@ sealed class MainForm : Form
         for (var i = 0; i < buttons.Length; i++)
             buttons[i].Enabled = was[i];
         read.Enabled = find.Enabled = check.Enabled = true;
-        burn.Enabled = kind is "vierge" or "aime" && Valid(Digits(code.Text));
-        useId.Enabled = uidCode.Length == 20;
+        burn.Enabled = Valid(Digits(code.Text));
+        useId.Enabled = kind == "autre" && uidCode.Length == 20;
+        useId.Text = useId.Enabled ? "Enregistrer l'identifiant (" + uidCode + ")" : "Enregistrer l'identifiant";
         wipe.Enabled = kind.Length > 0;
         if (error != null)
         {
@@ -323,6 +334,29 @@ sealed class MainForm : Form
         if (!Valid(c0))
             return "Le code doit faire 20 chiffres (il en a " + c0.Length + ").";
         Warn(c0, p);
+        // the badge is read again here, whatever an earlier « Lire le badge » found (or if it was never pressed):
+        // the write never depends on a stale state
+        p.Report("Écriture : lecture du badge…");
+        using (var c = Badge.Open(cfg.Reader, out var why0))
+        {
+            if (c == null)
+                return "Écriture impossible : " + why0 + ".";
+            var k = Badge.Kind(c, out var onCard);
+            readUid = c.Uid;
+            uidCode = Badge.FromId(c.UidBytes);
+            if (k == null)
+            {
+                kind = "autre";
+                existing = "";
+                Invoke(() => badge.Text = "Badge " + c.Uid + " : autre");
+                return "Ce badge ne peut pas être écrit (NTAG, FeliCa, Banapass ou clés inconnues) : rien n'a été écrit ni enregistré.\r\n" +
+                       "Son identifiant donne déjà le code " + uidCode + " : « Enregistrer l'identifiant » crée son compte.";
+            }
+            kind = k;
+            existing = onCard;
+            p.Report("Badge " + c.Uid + " : " + (k == "vierge" ? "vierge (clé d'usine)" : "carte Aime" + (onCard.Length > 0 ? ", code " + onCard : "")) + ".");
+            Invoke(() => badge.Text = "Badge " + c.Uid + " : " + k);
+        }
         if (kind == "aime" && existing.Length == 20 && existing != c0)
         {
             var ok = (DialogResult)Invoke(() => MessageBox.Show(this,
@@ -347,9 +381,12 @@ sealed class MainForm : Form
         using (var c = Badge.Open(cfg.Reader, out var why))
         {
             if (c == null)
-                return why;
+                return "Écriture impossible : " + why + " (badge retiré ?).";
+            if (c.Uid != readUid)
+                return "Ce n'est plus le même badge sur le lecteur (" + c.Uid + " au lieu de " + readUid + ") : rien n'a été écrit.";
+            p.Report("Écriture du code " + c0 + " (" + (kind == "aime" ? "clé Aime" : "clé d'usine") + ")…");
             if (!Badge.Burn(c, c0, kind == "aime", out why))
-                return "Écriture ratée : " + why;
+                return "Écriture ratée : " + why + ". Rien n'a été enregistré sur le serveur.";
             Badge.Beep(c);
             p.Report("✓ Badge " + c.Uid + " écrit et relu : code " + c0 + ", clé Aime.");
             kind = "aime";
@@ -406,10 +443,14 @@ sealed class MainForm : Form
         return null;
     }
 
+    // Only for a badge that cannot be written: its identifier's code becomes its account. A writable badge gets
+    // its account from « Écrire le badge » (the code written), never two.
     string? UseId(IProgress<string> p)
     {
         if (uidCode.Length != 20)
             return "Lis d'abord le badge.";
+        if (kind != "autre")
+            return "Ce badge peut être écrit : utilise « Écrire le badge », qui enregistre le code écrit (un seul compte).";
         return RegisterCode(Server(), uidCode, p);
     }
 
