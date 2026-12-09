@@ -1,0 +1,318 @@
+// Badge NFC : prépare un badge NFC vierge pour les bornes.
+//   1. pose le badge sur un lecteur PC/SC (ACR122U, …) et « Lire le badge »
+//   2. « Trouver un code libre » : un code d'accès de 20 chiffres tiré au hasard, que le serveur (Aimedb)
+//      n'a encore donné à aucune carte
+//   3. « Écrire le badge » : un MIFARE Classic reçoit le code dans son secteur 0 et la clé Aime, comme une
+//      vraie carte Aime ; puis le code est enregistré sur le serveur (un nouveau compte)
+// Un badge qu'on ne peut pas écrire (NTAG, FeliCa, clés inconnues) : son identifiant donne déjà un code,
+// celui que les lecteurs des émulateurs lisent ; « Enregistrer l'identifiant » le crée sur le serveur.
+
+using System.Text;
+
+ApplicationConfiguration.Initialize();
+Application.Run(new MainForm());
+
+sealed class Settings
+{
+    public string Host = "192.168.10.3";
+    public int Port = 22345;
+    public string Key = "Copyright(C)SEGA";
+    public string Prefix = "5";
+    public string Reader = "";
+    public bool Register = true;
+
+    static string PathName => Path.Combine(AppContext.BaseDirectory, "BadgeNfc.ini");
+
+    public static Settings Load()
+    {
+        var s = new Settings();
+        if (!File.Exists(PathName))
+            return s;
+        foreach (var line in File.ReadAllLines(PathName))
+        {
+            var i = line.IndexOf('=');
+            if (i <= 0 || line.TrimStart().StartsWith(';'))
+                continue;
+            var k = line[..i].Trim().ToUpperInvariant();
+            var v = line[(i + 1)..].Trim();
+            switch (k)
+            {
+                case "SERVEUR": s.Host = v; break;
+                case "PORT": if (int.TryParse(v, out var p)) s.Port = p; break;
+                case "CLE": s.Key = v; break;
+                case "PREFIXE": s.Prefix = v; break;
+                case "LECTEUR": s.Reader = v; break;
+                case "ENREGISTRER": s.Register = v != "0"; break;
+            }
+        }
+        return s;
+    }
+
+    public void Save()
+    {
+        try
+        {
+            File.WriteAllText(PathName,
+                "; Badge NFC\r\n" +
+                "SERVEUR=" + Host + "\r\nPORT=" + Port + "\r\nCLE=" + Key + "\r\nPREFIXE=" + Prefix +
+                "\r\nLECTEUR=" + Reader + "\r\nENREGISTRER=" + (Register ? "1" : "0") + "\r\n", Encoding.UTF8);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}
+
+sealed class MainForm : Form
+{
+    readonly Settings cfg = Settings.Load();
+    readonly TextBox host = new() { Width = 140 };
+    readonly NumericUpDown port = new() { Minimum = 1, Maximum = 65535, Width = 70 };
+    readonly TextBox key = new() { Width = 160 };
+    readonly TextBox prefix = new() { Width = 60, MaxLength = 8 };
+    readonly ComboBox reader = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
+    readonly Label badge = new() { AutoSize = true, Text = "Aucun badge lu." };
+    readonly TextBox code = new() { Width = 200, MaxLength = 20, Font = new Font(FontFamily.GenericMonospace, 11) };
+    readonly CheckBox register = new() { AutoSize = true, Text = "Enregistrer aussi le code sur le serveur (crée le compte)" };
+    readonly Button read = new() { Text = "Lire le badge", AutoSize = true };
+    readonly Button find = new() { Text = "Trouver un code libre", AutoSize = true };
+    readonly Button burn = new() { Text = "Écrire le badge", AutoSize = true, Enabled = false };
+    readonly Button useId = new() { Text = "Enregistrer l'identifiant", AutoSize = true, Enabled = false };
+    readonly TextBox log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font(FontFamily.GenericMonospace, 9) };
+
+    string kind = "";       // vierge, aime, autre
+    string existing = "";   // the code already on the badge
+    string uidCode = "";    // the code its identifier gives
+
+    public MainForm()
+    {
+        Text = "Badge NFC – préparer un badge pour les bornes";
+        Width = 640;
+        Height = 560;
+        StartPosition = FormStartPosition.CenterScreen;
+        host.Text = cfg.Host;
+        port.Value = Math.Clamp(cfg.Port, 1, 65535);
+        key.Text = cfg.Key;
+        prefix.Text = cfg.Prefix;
+        register.Checked = cfg.Register;
+
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        top.Controls.Add(Row(new Label { Text = "Serveur", AutoSize = true, Anchor = AnchorStyles.Left }, host,
+            new Label { Text = "Port", AutoSize = true }, port, new Label { Text = "Clé Aimedb", AutoSize = true }, key));
+        var refresh = new Button { Text = "↻", Width = 30 };
+        top.Controls.Add(Row(new Label { Text = "Lecteur", AutoSize = true }, reader, refresh, read));
+        top.Controls.Add(Row(badge));
+        top.Controls.Add(Row(new Label { Text = "Préfixe", AutoSize = true }, prefix, find, new Label { Text = "Code", AutoSize = true }, code));
+        top.Controls.Add(Row(register));
+        top.Controls.Add(Row(burn, useId));
+        Controls.Add(log);
+        Controls.Add(top);
+
+        refresh.Click += (_, _) => FillReaders();
+        read.Click += (_, _) => Run(ReadBadge);
+        find.Click += (_, _) => Run(FindCode);
+        burn.Click += (_, _) => Run(Burn);
+        useId.Click += (_, _) => Run(UseId);
+        code.TextChanged += (_, _) => burn.Enabled = kind is "vierge" or "aime" && Valid(code.Text);
+        FormClosing += (_, _) => { Collect(); cfg.Save(); };
+        FillReaders();
+        Write("Pose un badge sur le lecteur puis « Lire le badge ».");
+    }
+
+    static FlowLayoutPanel Row(params Control[] items)
+    {
+        var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
+        foreach (var c in items)
+        {
+            c.Margin = new Padding(3, 6, 3, 3);
+            p.Controls.Add(c);
+        }
+        return p;
+    }
+
+    static bool Valid(string s) => s.Length == 20 && s.All(char.IsAsciiDigit) && s != new string('0', 20);
+
+    void FillReaders()
+    {
+        reader.Items.Clear();
+        foreach (var r in Badge.Readers())
+            reader.Items.Add(r);
+        if (reader.Items.Count == 0)
+        {
+            Write("Aucun lecteur PC/SC trouvé (branche-le, puis ↻).");
+            return;
+        }
+        var i = 0;
+        for (var k = 0; k < reader.Items.Count; k++)
+            if (cfg.Reader.Length > 0 && reader.Items[k]!.ToString()!.Contains(cfg.Reader, StringComparison.OrdinalIgnoreCase))
+                i = k;
+        reader.SelectedIndex = i;
+    }
+
+    void Collect()
+    {
+        cfg.Host = host.Text.Trim();
+        cfg.Port = (int)port.Value;
+        cfg.Key = key.Text;
+        cfg.Prefix = new string(prefix.Text.Where(char.IsAsciiDigit).ToArray());
+        cfg.Reader = reader.SelectedItem?.ToString() ?? cfg.Reader;
+        cfg.Register = register.Checked;
+    }
+
+    void Write(string line) => log.AppendText(DateTime.Now.ToString("HH:mm:ss ") + line + "\r\n");
+
+    // Runs one step off the window's thread, the buttons greyed meanwhile
+    async void Run(Func<IProgress<string>, string?> step)
+    {
+        Collect();
+        var buttons = new[] { read, find, burn, useId };
+        var was = buttons.Select(b => b.Enabled).ToArray();
+        foreach (var b in buttons)
+            b.Enabled = false;
+        var progress = new Progress<string>(Write);
+        string? error;
+        try
+        {
+            error = await Task.Run(() => step(progress));
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+        }
+        for (var i = 0; i < buttons.Length; i++)
+            buttons[i].Enabled = was[i];
+        read.Enabled = find.Enabled = true;
+        burn.Enabled = kind is "vierge" or "aime" && Valid(code.Text);
+        useId.Enabled = uidCode.Length == 20;
+        if (error != null)
+        {
+            Write("✗ " + error);
+            MessageBox.Show(this, error, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    Aimedb Server() => new(cfg.Host, cfg.Port, cfg.Key);
+
+    string? ReadBadge(IProgress<string> p)
+    {
+        kind = existing = uidCode = "";
+        if (cfg.Reader.Length == 0)
+            return "Aucun lecteur choisi.";
+        using var c = Badge.Open(cfg.Reader, out var why);
+        if (c == null)
+        {
+            Invoke(() => badge.Text = "Aucun badge lu.");
+            return why;
+        }
+        uidCode = Badge.FromId(c.UidBytes);
+        var k = Badge.Kind(c, out existing);
+        kind = k ?? "autre";
+        var text = kind switch
+        {
+            "vierge" => "MIFARE Classic vierge (clé d'usine) : on peut y écrire un code.",
+            "aime" => "Déjà une carte Aime" + (existing.Length > 0 ? " : code " + existing : "") + ". On peut le réécrire.",
+            _ => "Badge non inscriptible (NTAG, FeliCa ou clés inconnues) : son identifiant donne le code " + uidCode + ".",
+        };
+        p.Report("Badge " + c.Uid + " — " + text);
+        Badge.Beep(c);
+        var shown = existing.Length > 0 ? existing : kind == "autre" ? uidCode : "";
+        if (shown.Length == 20)
+        {
+            try
+            {
+                var a = Server().Lookup(shown);
+                p.Report(a.UserId > 0 ? "Sur le serveur : code " + shown + " = compte n°" + a.UserId + "." : "Sur le serveur : code " + shown + " encore inconnu.");
+            }
+            catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException)
+            {
+                p.Report("Serveur injoignable : " + e.Message);
+            }
+        }
+        Invoke(() =>
+        {
+            badge.Text = "Badge " + c.Uid + " : " + kind;
+            if (kind == "aime" && existing.Length == 20 && !Valid(code.Text))
+                code.Text = existing;
+        });
+        return null;
+    }
+
+    string? FindCode(IProgress<string> p)
+    {
+        var pre = cfg.Prefix;
+        if (pre.Length > 8)
+            return "Préfixe trop long.";
+        if (pre.StartsWith('3') || pre.StartsWith("010"))
+            p.Report("Attention : les codes en 3… ou 010… sont pris pour des Banapass / cartes à puce par le serveur.");
+        var db = Server();
+        for (var i = 0; i < 25; i++)
+        {
+            var c = Badge.NewCode(pre);
+            var a = db.Lookup(c);
+            if (a.UserId <= 0)
+            {
+                p.Report("Code libre : " + c + " (aucune carte ne l'a sur " + cfg.Host + ").");
+                Invoke(() => code.Text = c);
+                return null;
+            }
+            p.Report(c + " déjà pris (compte n°" + a.UserId + "), un autre…");
+        }
+        return "Pas de code libre trouvé en 25 essais : change le préfixe.";
+    }
+
+    string? Burn(IProgress<string> p)
+    {
+        var c0 = code.Text;
+        if (!Valid(c0))
+            return "Le code doit faire 20 chiffres.";
+        if (kind == "aime" && existing.Length == 20 && existing != c0)
+        {
+            var ok = (DialogResult)Invoke(() => MessageBox.Show(this,
+                "Ce badge porte déjà le code " + existing + ".\r\nLe remplacer par " + c0 + " ?\r\n(le compte de l'ancien code reste sur le serveur)",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
+            if (ok != DialogResult.Yes)
+                return null;
+        }
+        Aimedb? db = null;
+        if (cfg.Register)
+        {
+            db = Server();
+            var a = db.Lookup(c0);
+            if (a.UserId > 0 && c0 != existing)
+                return "Le code " + c0 + " est déjà au compte n°" + a.UserId + " : « Trouver un code libre ».";
+        }
+        using (var c = Badge.Open(cfg.Reader, out var why))
+        {
+            if (c == null)
+                return why;
+            if (!Badge.Burn(c, c0, kind == "aime", out why))
+                return "Écriture ratée : " + why;
+            Badge.Beep(c);
+            p.Report("✓ Badge " + c.Uid + " écrit et relu : code " + c0 + ", clé Aime.");
+            kind = "aime";
+            existing = c0;
+        }
+        return db == null ? null : RegisterCode(db, c0, p);
+    }
+
+    string? UseId(IProgress<string> p)
+    {
+        if (uidCode.Length != 20)
+            return "Lis d'abord le badge.";
+        return RegisterCode(Server(), uidCode, p);
+    }
+
+    string? RegisterCode(Aimedb db, string c, IProgress<string> p)
+    {
+        var a = db.Lookup(c);
+        if (a.UserId > 0)
+        {
+            p.Report("Le code " + c + " est déjà le compte n°" + a.UserId + " sur le serveur : rien à faire.");
+            return null;
+        }
+        a = db.Register(c);
+        if (a.UserId <= 0)
+            return "Le serveur refuse l'inscription (statut " + a.Status + ") : allow_user_registration désactivé ? La borne pourra quand même créer le compte au premier passage.";
+        p.Report("✓ Enregistré sur le serveur : code " + c + " = compte n°" + a.UserId + ".");
+        return null;
+    }
+}
