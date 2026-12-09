@@ -16,6 +16,7 @@ sealed class Settings
 {
     public string Host = "192.168.10.3";
     public int Port = 22345;
+    public int Web = 8190;
     public string Key = "Copyright(C)SEGA";
     public string Prefix = "5";
     public string Reader = "";
@@ -39,6 +40,7 @@ sealed class Settings
             {
                 case "SERVEUR": s.Host = v; break;
                 case "PORT": if (int.TryParse(v, out var p)) s.Port = p; break;
+                case "WEB": if (int.TryParse(v, out var w)) s.Web = w; break;
                 case "CLE": s.Key = v; break;
                 case "PREFIXE": s.Prefix = v; break;
                 case "LECTEUR": s.Reader = v; break;
@@ -54,7 +56,7 @@ sealed class Settings
         {
             File.WriteAllText(PathName,
                 "; Badge NFC\r\n" +
-                "SERVEUR=" + Host + "\r\nPORT=" + Port + "\r\nCLE=" + Key + "\r\nPREFIXE=" + Prefix +
+                "SERVEUR=" + Host + "\r\nPORT=" + Port + "\r\nWEB=" + Web + "\r\nCLE=" + Key + "\r\nPREFIXE=" + Prefix +
                 "\r\nLECTEUR=" + Reader + "\r\nENREGISTRER=" + (Register ? "1" : "0") + "\r\n", Encoding.UTF8);
         }
         catch (IOException) { }
@@ -198,6 +200,32 @@ sealed class MainForm : Form
 
     Aimedb Server() => new(cfg.Host, cfg.Port, cfg.Key);
 
+    static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(3) };
+
+    // "compte n°X — pseudos : A (Initial D Zero), …": the names come from the server's /badge/ page (frontend
+    // port); an older server without it gives only the number
+    string Who(int userId, string c)
+    {
+        var who = "compte n°" + userId;
+        try
+        {
+            var json = http.GetStringAsync("http://" + cfg.Host + ":" + cfg.Web + "/badge/" + c).GetAwaiter().GetResult();
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var names = new List<string>();
+            if (root.TryGetProperty("username", out var u) && u.GetString() is { Length: > 0 } un)
+                names.Add(un + " (compte)");
+            if (root.TryGetProperty("profiles", out var ps))
+                foreach (var pr in ps.EnumerateArray())
+                    names.Add(pr.GetProperty("name").GetString() + " (" + pr.GetProperty("game").GetString() + ")");
+            return who + (names.Count > 0 ? " — pseudos : " + string.Join(", ", names) : " — aucun pseudo de jeu enregistré");
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return who;
+        }
+    }
+
     string? ReadBadge(IProgress<string> p)
     {
         kind = existing = uidCode = "";
@@ -226,7 +254,7 @@ sealed class MainForm : Form
             try
             {
                 var a = Server().Lookup(shown);
-                p.Report(a.UserId > 0 ? "Sur le serveur : code " + shown + " = compte n°" + a.UserId + "." : "Sur le serveur : code " + shown + " encore inconnu.");
+                p.Report(a.UserId > 0 ? "Sur le serveur : code " + shown + " = " + Who(a.UserId, shown) + "." : "Sur le serveur : code " + shown + " encore inconnu.");
             }
             catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException)
             {
@@ -260,7 +288,7 @@ sealed class MainForm : Form
                 Invoke(() => code.Text = c);
                 return null;
             }
-            p.Report(c + " déjà pris (compte n°" + a.UserId + "), un autre…");
+            p.Report(c + " déjà pris, un autre…");
         }
         return "Pas de code libre trouvé en 25 essais : change le préfixe.";
     }
@@ -278,7 +306,7 @@ sealed class MainForm : Form
             return "Le code doit faire 20 chiffres (il en a " + c.Length + ").";
         Warn(c, p);
         var a = Server().Lookup(c);
-        p.Report(a.UserId > 0 ? "Code " + c + " : déjà le compte n°" + a.UserId + " sur le serveur." : "Code " + c + " : libre sur le serveur.");
+        p.Report(a.UserId > 0 ? "Code " + c + " : déjà pris sur le serveur, " + Who(a.UserId, c) + "." : "Code " + c + " : libre sur le serveur.");
         return null;
     }
 
@@ -296,20 +324,18 @@ sealed class MainForm : Form
             if (ok != DialogResult.Yes)
                 return null;
         }
-        Aimedb? db = null;
-        if (cfg.Register)
+        var db = Server();
+        var a = db.Lookup(c0);
+        if (a.UserId > 0 && c0 != existing)
         {
-            db = Server();
-            var a = db.Lookup(c0);
-            if (a.UserId > 0 && c0 != existing)
-            {
-                var same = (DialogResult)Invoke(() => MessageBox.Show(this,
-                    "Le code " + c0 + " appartient déjà au compte n°" + a.UserId + " sur le serveur.\r\n\r\n" +
-                    "Écrire quand même ce badge pour ce compte ?\r\n(le badge deviendra une copie de cette carte et jouera sur le même compte)",
-                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
-                if (same != DialogResult.Yes)
-                    return null;
-            }
+            var who = Who(a.UserId, c0);
+            p.Report("Code " + c0 + " : déjà pris, " + who + ".");
+            var same = (DialogResult)Invoke(() => MessageBox.Show(this,
+                "Le code " + c0 + " appartient déjà à un compte :\r\n" + who + "\r\n\r\n" +
+                "Vérifie que c'est bien le tien.\r\nÉcrire quand même ce badge pour ce compte ?\r\n(le badge deviendra une copie de cette carte et jouera sur le même compte)",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question));
+            if (same != DialogResult.Yes)
+                return null;
         }
         using (var c = Badge.Open(cfg.Reader, out var why))
         {
@@ -322,7 +348,7 @@ sealed class MainForm : Form
             kind = "aime";
             existing = c0;
         }
-        return db == null ? null : RegisterCode(db, c0, p);
+        return cfg.Register ? RegisterCode(db, c0, p) : null;
     }
 
     string? UseId(IProgress<string> p)
@@ -337,7 +363,7 @@ sealed class MainForm : Form
         var a = db.Lookup(c);
         if (a.UserId > 0)
         {
-            p.Report("Le code " + c + " est déjà le compte n°" + a.UserId + " sur le serveur : rien à faire.");
+            p.Report("Le code " + c + " est déjà enregistré : " + Who(a.UserId, c) + ". Rien à faire.");
             return null;
         }
         a = db.Register(c);
