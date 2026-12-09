@@ -16,7 +16,7 @@ Application.Run(new MainForm());
 
 sealed class Settings
 {
-    public string Host = "192.168.10.3";
+    public string Host = "127.0.0.1";
     public int Port = 22345;
     public int Web = 8088;
     public string Key = "Copyright(C)SEGA";

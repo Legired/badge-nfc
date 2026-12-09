@@ -1,3 +1,9 @@
 bin/
 obj/
 publish/
+*.csv
+*.csv.bak
+*.log
+*.ini
+*.zip
+badges-import-fait.txt
