@@ -16,7 +16,7 @@ sealed class Settings
 {
     public string Host = "192.168.10.3";
     public int Port = 22345;
-    public int Web = 8190;
+    public int Web = 8088;
     public string Key = "Copyright(C)SEGA";
     public string Prefix = "5";
     public string Reader = "";
