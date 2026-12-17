@@ -1,84 +1,84 @@
 # Badge NFC
 
-*[English](README.en.md)*
+*[Français](README.fr.md)*
 
-Prépare des badges NFC pour les bornes d'arcade qui lisent les cartes **Aime** (SEGA) : un badge MIFARE Classic
-vierge devient une carte Aime avec son propre code d'accès, enregistré sur un serveur Aimedb
-(ARTEMiS, ArcServer…). Le joueur garde ensuite ses profils de jeu sur ce badge.
+Prepares NFC badges for the arcade cabinets that read **Aime** cards (SEGA): a blank MIFARE Classic badge
+becomes an Aime card with its own access code, registered on an Aimedb server (ARTEMiS, ArcServer…).
+The player then keeps their game profiles on that badge.
 
-Programme Windows (un seul `.exe`, rien à installer) en dix langues : français, English, Deutsch, Español,
-Italiano, Português, Nederlands, Polski, 简体中文, 日本語 (liste « Langue » dans la fenêtre).
+A Windows program (a single `.exe`, nothing to install) in ten languages: Français, English, Deutsch, Español,
+Italiano, Português, Nederlands, Polski, 简体中文, 日本語 (the "Language" list in the window).
 
-## Lecteurs compatibles
+## Supported readers
 
-Tout lecteur NFC **PC/SC** reconnu par Windows (service « Carte à puce ») : ACR122U, ACR1252U, Sony RC-S380…
-L'ACR122U est le plus courant ; les autres lecteurs n'ont pas tous été essayés.
+Any **PC/SC** NFC reader Windows knows (the "Smart Card" service): ACR122U, ACR1252U, Sony RC-S380…
+The ACR122U is the most common one; not every other reader has been tried.
 
 ## Badges
 
-- **MIFARE Classic 1K** (vierge, clé d'usine) : peut recevoir un code (secteur 0, comme une carte Aime) et les clés Aime.
-- **Carte Aime ou badge déjà écrit par Badge NFC** : peut être réécrit ou remis à l'état vierge.
-- **NTAG, FeliCa, Banapass, MIFARE à clés inconnues** : ne peuvent pas être écrits. Les lecteurs des émulateurs
-  leur donnent un code tiré de leur identifiant (gravé dans la puce) : Badge NFC peut l'enregistrer sur le serveur.
+- **MIFARE Classic 1K** (blank, factory key): can receive a code (sector 0, like an Aime card) and the Aime keys.
+- **Aime card or badge already written by Badge NFC**: can be written again or reset to blank.
+- **NTAG, FeliCa, Banapass, MIFARE with unknown keys**: cannot be written. The emulators' readers give them a code
+  taken from their ID (built into the chip): Badge NFC can register that code on the server.
 
-## Utilisation
+## How to use it
 
-1. Pose le badge sur le lecteur, **Lire le badge** : type du badge, code déjà présent et, s'il est connu du
-   serveur, son compte et les pseudos du joueur.
-2. **Trouver un code libre** : un code de 20 chiffres tiré au hasard (préfixe réglable) que le serveur n'a encore
-   donné à aucune carte. Ou tape ton propre code puis **Vérifier ce code**.
-3. *(facultatif)* **Nom du joueur** : noté dans le registre des badges.
-4. **Écrire le badge** : le code est écrit puis relu ; il est ensuite enregistré sur le serveur (un compte créé),
-   sauf si la case est décochée ou si le code a déjà un compte. Un seul compte par badge.
-5. **Enregistrer l'identifiant** (badges non inscriptibles seulement) : crée le compte du code de son identifiant.
-6. **Réinitialiser le badge** : le secteur 0 redevient vierge (clé d'usine). Le compte reste sur le serveur.
-   Rien n'est écrit si les bits d'accès du badge ne le permettent pas ; le bloc 0 et les autres secteurs ne sont
-   jamais touchés.
+1. Put the badge on the reader, **Read badge**: badge type, code already on it and, if the server knows it,
+   its account and the player's names.
+2. **Find a free code**: a random 20-digit code (prefix of your choice) that the server has not given to any card
+   yet. Or type your own code, then **Check this code**.
+3. *(optional)* **Player name**: kept in the badge record.
+4. **Write badge**: the code is written, then read back; it is then registered on the server (an account is
+   created), unless the box is unticked or the code already has an account. One account per badge.
+5. **Register the ID** (badges that cannot be written only): creates the account of its ID's code.
+6. **Reset badge**: sector 0 goes back to blank (factory key). The account stays on the server.
+   Nothing is written if the badge's access bits do not allow it; block 0 and the other sectors are never touched.
 
-### Registre des badges (badge perdu)
+### Badge record (lost badge)
 
-Chaque badge écrit est noté dans `badges.csv` (à côté du programme) : date, code, UID du badge, compte, pseudos,
-poste, nom du joueur. Le fichier n'est jamais réécrit, seulement complété ; une copie `badges.csv.bak` est faite à
-chaque démarrage.
+Every badge written is noted in `badges.csv` (next to the program): date, code, badge UID, account, player names,
+machine, player name. The file is never rewritten, only added to; a `badges.csv.bak` copy is made at each start.
+Its column names and values stay the same whatever the language.
 
-**Badges enregistrés…** affiche ce registre sans serveur (tri, recherche par nom, pseudo, code, UID ou date).
-**Refaire un badge avec ce code** remet le code dans la fenêtre : pose un badge vierge, **Écrire le badge**, et le
-joueur retrouve son compte (aucun nouveau compte n'est créé). **Exporter…** enregistre une copie du registre.
+**Saved badges…** shows that record without the server (sort, search by name, player name, code, UID or date).
+**Make a badge again with this code** puts the code back in the window: put a blank badge on the reader,
+**Write badge**, and the player gets their account back (no new account is created). **Export…** saves a copy.
 
-## Réglages (`BadgeNfc.ini`, créé à côté du programme)
+## Settings (`BadgeNfc.ini`, created next to the program)
 
-| Clé           | Rôle                                                                                   | Par défaut          |
+| Key           | What it does                                                                           | Default             |
 |---------------|----------------------------------------------------------------------------------------|---------------------|
-| `SERVEUR`     | adresse du serveur Aimedb                                                              | `127.0.0.1`         |
-| `PORT`        | port Aimedb                                                                            | `22345`             |
-| `WEB`         | port de la page `/badge/<code>` du serveur (pseudos du compte) ; sans elle, seul le numéro du compte s'affiche | `8088` |
-| `CLE`         | clé AES de l'Aimedb                                                                    | `Copyright(C)SEGA`  |
-| `PREFIXE`     | début des codes tirés au hasard                                                        | `5`                 |
-| `LECTEUR`     | nom (ou partie du nom) du lecteur à choisir                                            | le premier          |
-| `ENREGISTRER` | `1` : enregistrer le code écrit sur le serveur ; `0` : écrire le badge seulement       | `1`                 |
-| `LANGUE`      | `fr` `en` `de` `es` `it` `pt` `nl` `pl` `zh` `ja`                                      | langue de Windows (sinon anglais) |
-| `REGISTRE`    | dossier (ou fichier `.csv`) du registre des badges, par ex. un partage réseau commun à plusieurs postes ; s'il est injoignable, le registre local est utilisé | à côté du programme |
+| `SERVEUR`     | Aimedb server address                                                                  | `127.0.0.1`         |
+| `PORT`        | Aimedb port                                                                            | `22345`             |
+| `WEB`         | port of the server's `/badge/<code>` page (the account's player names); without it, only the account number is shown | `8088` |
+| `CLE`         | Aimedb AES key                                                                         | `Copyright(C)SEGA`  |
+| `PREFIXE`     | start of the random codes                                                              | `5`                 |
+| `LECTEUR`     | name (or part of the name) of the reader to use                                        | the first one       |
+| `ENREGISTRER` | `1`: register the code written on the server; `0`: only write the badge                | `1`                 |
+| `LANGUE`      | `fr` `en` `de` `es` `it` `pt` `nl` `pl` `zh` `ja`                                      | Windows' language (else English) |
+| `REGISTRE`    | folder (or `.csv` file) of the badge record, e.g. a network share several machines write to; when it cannot be reached, the local record is used | next to the program |
 
-Tout se fait aussi dans la fenêtre ; les réglages sont enregistrés à la fermeture. Le journal de chaque opération
-est gardé dans `BadgeNfc.log`.
+Everything can also be set in the window; settings are saved on closing. Every operation is logged in
+`BadgeNfc.log`.
 
-## À savoir
+## Good to know
 
-- Les codes commençant par **3** ou **010** sont pris pour des Banapass / cartes à puce par certains serveurs :
-  évite ces préfixes.
-- Écrire les clés d'un secteur MIFARE est définitif si les bits d'accès sont faux : Badge NFC n'écrit que des
-  valeurs vérifiées (configuration de transport `FF 07 80 69`), mais teste d'abord sur un badge sans importance.
-- L'enregistrement d'un compte demande que le serveur accepte les nouvelles cartes (`allow_user_registration`) ;
-  sinon la borne créera le compte au premier passage du badge.
+- Codes starting with **3** or **010** are taken as Banapass / chip cards by some servers: avoid those prefixes.
+- Writing a MIFARE sector's keys is final if the access bits are wrong: Badge NFC only writes checked values
+  (transport configuration `FF 07 80 69`), but try it first on a badge that does not matter.
+- Registering an account needs a server that accepts new cards (`allow_user_registration`); otherwise the cabinet
+  creates the account the first time the badge is used.
 
-## Compiler
+## Building
 
-.NET 8 SDK, Windows :
+.NET 8 SDK, Windows:
 
 ```
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 ```
 
-## Licence
+`BadgeNfc.exe --captures <folder>` saves a picture of the window in every language (to check translations).
 
-GPL v3 (voir `LICENSE`).
+## License
+
+GPL v3 (see `LICENSE`).

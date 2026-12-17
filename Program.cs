@@ -1,15 +1,15 @@
-// Badge NFC : prépare un badge NFC vierge pour les bornes.
-//   1. pose le badge sur un lecteur PC/SC (ACR122U, …) et « Lire le badge »
-//   2. « Trouver un code libre » : un code d'accès de 20 chiffres tiré au hasard, que le serveur (Aimedb)
-//      n'a encore donné à aucune carte
-//   3. « Écrire le badge » : un MIFARE Classic reçoit le code dans son secteur 0 et la clé Aime, comme une
-//      vraie carte Aime ; puis le code est enregistré sur le serveur (un nouveau compte)
-// Un badge qu'on ne peut pas écrire (NTAG, FeliCa, clés inconnues) : son identifiant donne déjà un code,
-// celui que les lecteurs des émulateurs lisent ; « Enregistrer l'identifiant » le crée sur le serveur.
-// « Réinitialiser le badge » : un badge écrit par Badge NFC (ou une Aime) redevient vierge (secteur 0 à la clé
-// d'usine) ; le compte reste sur le serveur.
-// Textes en dix langues (Lang.cs), LANGUE= dans BadgeNfc.ini, liste « Langue » dans la fenêtre.
-// BadgeNfc.exe --captures <dossier> : une image de la fenêtre par langue (vérification des traductions).
+// Badge NFC: prepares a blank NFC badge for the cabinets.
+//   1. put the badge on a PC/SC reader (ACR122U, …) and « Lire le badge » (Read badge)
+//   2. « Trouver un code libre » (Find a free code): a random 20-digit access code that the server (Aimedb)
+//      has not given to any card yet
+//   3. « Écrire le badge » (Write badge): a MIFARE Classic receives the code in its sector 0 and the Aime key,
+//      like a real Aime card; then the code is registered on the server (a new account)
+// A badge that cannot be written (NTAG, FeliCa, unknown keys): its identifier already gives a code, the one
+// the emulators' readers read; « Enregistrer l'identifiant » (Register the ID) creates it on the server.
+// « Réinitialiser le badge » (Reset badge): a badge written by Badge NFC (or an Aime) goes back to blank
+// (sector 0 with the factory key); the account stays on the server.
+// Texts in ten languages (Lang.cs), LANGUE= in BadgeNfc.ini, the « Langue » (Language) list in the window.
+// BadgeNfc.exe --captures <folder>: one picture of the window per language (to check the translations).
 
 using System.Text;
 
